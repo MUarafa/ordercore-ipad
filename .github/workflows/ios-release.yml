@@ -1,0 +1,86 @@
+name: iPad release (signed, upload to TestFlight)
+
+# Run by hand from the Actions tab. Signs with Apple's cloud signing through an App Store Connect API key
+# and uploads the build to App Store Connect (it then shows in TestFlight).
+# Needs one repository secret: ASC_KEY_P8 = the full text of the AuthKey_XXXX.p8 file of an App Store Connect API key (Admin).
+on:
+  workflow_dispatch:
+    inputs:
+      key_id:
+        description: "App Store Connect API key ID"
+        type: string
+      issuer_id:
+        description: "App Store Connect issuer ID"
+        type: string
+
+jobs:
+  release:
+    runs-on: macos-26
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Packages
+        run: npm install
+      - name: Web files
+        run: |
+          rm -rf www && mkdir www && unzip -o www.zip -d www
+          ls www
+      - name: iOS project
+        run: |
+          npx cap add ios
+          npx cap sync ios
+      - name: Icon, name, iPad only, build number
+        run: |
+          N=$((1000 + ${{ github.run_number }}))
+          ICON=$(find ios/App/App/Assets.xcassets/AppIcon.appiconset -name "*.png" | head -1)
+          cp icon-1024.png "$ICON"
+          PL=ios/App/App/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName Cashier" $PL
+          /usr/libexec/PlistBuddy -c "Add :ITSAppUsesNonExemptEncryption bool false" $PL || true
+          sed -i '' 's/TARGETED_DEVICE_FAMILY = "1,2"/TARGETED_DEVICE_FAMILY = 2/g' ios/App/App.xcodeproj/project.pbxproj
+          sed -i '' "s/CURRENT_PROJECT_VERSION = [0-9]*;/CURRENT_PROJECT_VERSION = $N;/g" ios/App/App.xcodeproj/project.pbxproj
+          echo "BUILD_NUMBER=$N" >> "$GITHUB_ENV"
+          cat > "$RUNNER_TEMP/ExportOptions.plist" <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>teamID</key><string>QKB8TPK2X2</string>
+            <key>signingStyle</key><string>automatic</string>
+            <key>uploadSymbols</key><true/>
+          </dict>
+          </plist>
+          PLIST
+      - name: API key
+        env:
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          test -n "$ASC_KEY_P8" || { echo "Missing secret ASC_KEY_P8"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/keys"
+          printf '%s\n' "$ASC_KEY_P8" > "$RUNNER_TEMP/keys/AuthKey_${{ inputs.key_id }}.p8"
+          echo "KEY_PATH=$RUNNER_TEMP/keys/AuthKey_${{ inputs.key_id }}.p8" >> "$GITHUB_ENV"
+      - name: Archive (cloud signing)
+        run: |
+          xcodebuild -workspace ios/App/App.xcworkspace -scheme App -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/App.xcarchive" archive \
+            -allowProvisioningUpdates -authenticationKeyPath "$KEY_PATH" \
+            -authenticationKeyID "${{ inputs.key_id }}" -authenticationKeyIssuerID "${{ inputs.issuer_id }}" \
+            DEVELOPMENT_TEAM=QKB8TPK2X2 CODE_SIGN_STYLE=Automatic | tail -n 40
+          test -d "$RUNNER_TEMP/App.xcarchive"
+      - name: Export and upload to App Store Connect
+        run: |
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/App.xcarchive" -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
+            -exportPath "$RUNNER_TEMP/export" -allowProvisioningUpdates -authenticationKeyPath "$KEY_PATH" \
+            -authenticationKeyID "${{ inputs.key_id }}" -authenticationKeyIssuerID "${{ inputs.issuer_id }}"
+          echo "Uploaded OrderCore Cashier ($BUILD_NUMBER)"
+      - name: Remove key
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/keys"
