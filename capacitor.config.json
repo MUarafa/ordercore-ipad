@@ -2,5 +2,8 @@
   "appId": "com.rfy.ordercore.cashier",
   "appName": "Cashier",
   "webDir": "www",
-  "ios": { "contentInset": "never", "backgroundColor": "#ffffff" }
+  "ios": {
+    "contentInset": "always",
+    "backgroundColor": "#ffffff"
+  }
 }
