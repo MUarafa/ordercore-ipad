@@ -3,6 +3,8 @@ name: iPad release (signed, upload to TestFlight)
 # Run by hand from the Actions tab. Signs with Apple's cloud signing through an App Store Connect API key
 # and uploads the build to App Store Connect (it then shows in TestFlight).
 # Needs one repository secret: ASC_KEY_P8 = the full text of the AuthKey_XXXX.p8 file of an App Store Connect API key (Admin).
+# The archive is built unsigned and signed once, for distribution, at export: no development certificate is created per run
+# (Apple allows only a few, and a full list stops every build).
 on:
   workflow_dispatch:
     inputs:
@@ -67,15 +69,13 @@ jobs:
           mkdir -p "$RUNNER_TEMP/keys"
           printf '%s\n' "$ASC_KEY_P8" > "$RUNNER_TEMP/keys/AuthKey_${{ inputs.key_id }}.p8"
           echo "KEY_PATH=$RUNNER_TEMP/keys/AuthKey_${{ inputs.key_id }}.p8" >> "$GITHUB_ENV"
-      - name: Archive (cloud signing)
+      - name: Archive (unsigned)
         run: |
           xcodebuild -workspace ios/App/App.xcworkspace -scheme App -configuration Release \
             -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/App.xcarchive" archive \
-            -allowProvisioningUpdates -authenticationKeyPath "$KEY_PATH" \
-            -authenticationKeyID "${{ inputs.key_id }}" -authenticationKeyIssuerID "${{ inputs.issuer_id }}" \
-            DEVELOPMENT_TEAM=QKB8TPK2X2 CODE_SIGN_STYLE=Automatic | tail -n 40
+            DEVELOPMENT_TEAM=QKB8TPK2X2 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" | tail -n 40
           test -d "$RUNNER_TEMP/App.xcarchive"
-      - name: Export and upload to App Store Connect
+      - name: Sign for distribution, export and upload to App Store Connect
         run: |
           xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/App.xcarchive" -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
             -exportPath "$RUNNER_TEMP/export" -allowProvisioningUpdates -authenticationKeyPath "$KEY_PATH" \
