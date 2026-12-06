@@ -1,0 +1,79 @@
+name: Add TestFlight tester (no sign-in needed)
+
+# Run by hand from the Actions tab. Uses the App Store Connect API key (repository secret ASC_KEY_P8) to
+# invite a person to the team and put them in the app's internal TestFlight group. Safe to run again:
+# it only does the steps that are still missing, and prints where things stand.
+on:
+  workflow_dispatch:
+    inputs:
+      key_id:
+        description: App Store Connect API key ID
+        required: true
+      issuer_id:
+        description: App Store Connect issuer ID
+        required: true
+      email:
+        description: Email of the tester
+        required: true
+      first_name:
+        description: First name
+        required: true
+        default: RFY
+      last_name:
+        description: Last name
+        required: true
+        default: Concepts
+
+jobs:
+  add:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Invite and add to TestFlight
+        env:
+          KEY_ID: ${{ inputs.key_id }}
+          ISSUER: ${{ inputs.issuer_id }}
+          P8: ${{ secrets.ASC_KEY_P8 }}
+          EMAIL: ${{ inputs.email }}
+          FIRST: ${{ inputs.first_name }}
+          LAST: ${{ inputs.last_name }}
+          BUNDLE: com.rfy.ordercore.cashier
+        run: |
+          echo "::add-mask::$EMAIL"
+          cat > add.js <<'JS'
+          const crypto = require('crypto');
+          const { KEY_ID, ISSUER, P8, EMAIL, FIRST, LAST, BUNDLE } = process.env;
+          const b64 = o => Buffer.from(JSON.stringify(o)).toString('base64url');
+          const now = Math.floor(Date.now() / 1000);
+          const head = b64({ alg: 'ES256', kid: KEY_ID, typ: 'JWT' }), pay = b64({ iss: ISSUER, iat: now, exp: now + 600, aud: 'appstoreconnect-v1' });
+          const sig = crypto.sign('sha256', Buffer.from(head + '.' + pay), { key: P8, dsaEncoding: 'ieee-p1363' }).toString('base64url');
+          const tok = head + '.' + pay + '.' + sig;
+          const api = async (path, method = 'GET', body) => { const r = await fetch('https://api.appstoreconnect.apple.com' + path, { method, headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }); let j = {}; try { j = await r.json(); } catch (e) {} return { s: r.status, j }; };
+          const errs = r => (r.j.errors || []).map(e => e.code + ': ' + e.detail).join(' | ');
+          const q = encodeURIComponent(EMAIL);
+          (async () => {
+            const users = await api('/v1/users?filter[username]=' + q + '&limit=5');
+            if (users.s !== 200) { console.log('RESULT key_problem', users.s, errs(users)); process.exit(1); }
+            const isUser = (users.j.data || []).length > 0;
+            const inv = await api('/v1/userInvitations?filter[email]=' + q + '&limit=5');
+            const invited = (inv.j.data || []).length > 0;
+            console.log('team member:', isUser, '| invitation waiting:', invited);
+            if (!isUser && !invited) {
+              const r = await api('/v1/userInvitations', 'POST', { data: { type: 'userInvitations', attributes: { email: EMAIL, firstName: FIRST, lastName: LAST, roles: ['DEVELOPER'], allAppsVisible: true, provisioningAllowed: false } } });
+              console.log('invite sent:', r.s, errs(r));
+              if (r.s !== 201) { console.log('RESULT invite_failed'); process.exit(1); }
+            }
+            const app = await api('/v1/apps?filter[bundleId]=' + BUNDLE + '&limit=1'); const appId = app.j.data && app.j.data[0] && app.j.data[0].id;
+            if (!appId) { console.log('RESULT app_not_found', app.s, errs(app)); process.exit(1); }
+            const groups = await api('/v1/apps/' + appId + '/betaGroups?limit=50'); const internal = (groups.j.data || []).filter(g => g.attributes.isInternalGroup);
+            console.log('internal groups:', internal.map(g => g.attributes.name).join(', ') || 'none');
+            if (!isUser) { console.log('RESULT waiting_for_acceptance: open the invitation email, accept it, then run this again'); return; }
+            let ok = 0;
+            for (const g of internal) {
+              const r = await api('/v1/betaTesters', 'POST', { data: { type: 'betaTesters', attributes: { email: EMAIL, firstName: FIRST, lastName: LAST }, relationships: { betaGroups: { data: [{ type: 'betaGroups', id: g.id }] } } } });
+              console.log('add to', g.attributes.name + ':', r.s, errs(r)); if (r.s === 201 || r.s === 409) ok++;
+            }
+            console.log(ok ? 'RESULT added_to_testflight' : 'RESULT add_failed'); if (!ok) process.exit(1);
+          })().catch(e => { console.log('RESULT crashed', String(e).slice(0, 200)); process.exit(1); });
+          JS
+          node add.js
