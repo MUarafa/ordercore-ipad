@@ -1,10 +1,11 @@
 {
   "name": "ordercore-cashier-ipad",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "private": true,
   "dependencies": {
     "@capacitor/cli": "^7.0.0",
     "@capacitor/core": "^7.0.0",
-    "@capacitor/ios": "^7.0.0"
+    "@capacitor/ios": "^7.0.0",
+    "ordercore-partner-tabs": "file:./partner-tabs"
   }
 }
