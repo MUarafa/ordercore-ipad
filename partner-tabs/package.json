@@ -1,0 +1,11 @@
+{
+  "name": "ordercore-partner-tabs",
+  "version": "1.0.0",
+  "description": "Partner portal tabs inside the OrderCore Cashier app",
+  "main": "index.js",
+  "license": "UNLICENSED",
+  "private": true,
+  "files": ["ios/", "OrdercorePartnerTabs.podspec", "index.js"],
+  "capacitor": { "ios": { "src": "ios" } },
+  "peerDependencies": { "@capacitor/core": "^7.0.0" }
+}
