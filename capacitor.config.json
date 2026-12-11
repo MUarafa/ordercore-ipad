@@ -5,5 +5,9 @@
   "ios": {
     "contentInset": "always",
     "backgroundColor": "#ffffff"
+  },
+  "android": {
+    "adjustMarginsForEdgeToEdge": "force",
+    "backgroundColor": "#ffffff"
   }
 }
