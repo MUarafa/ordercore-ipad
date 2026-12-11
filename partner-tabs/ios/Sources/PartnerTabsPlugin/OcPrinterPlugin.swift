@@ -9,7 +9,8 @@ public class OcPrinterPlugin: CAPPlugin, CAPBridgedPlugin {
     public let identifier = "OcPrinterPlugin"
     public let jsName = "OcPrinter"
     public let pluginMethods: [CAPPluginMethod] = [
-        CAPPluginMethod(name: "send", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "send", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "scan", returnType: CAPPluginReturnPromise)
     ]
 
     let queue = DispatchQueue(label: "oc.printer")
@@ -58,5 +59,69 @@ public class OcPrinterPlugin: CAPPlugin, CAPBridgedPlugin {
         }
         conn.start(queue: queue)
         queue.asyncAfter(deadline: .now() + 8) { finish(false) }
+    }
+
+    // this device's own addresses on the shop network
+    func localIPv4() -> [String] {
+        var out: [String] = []
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0 else { return out }
+        defer { freeifaddrs(ifaddr) }
+        var p = ifaddr
+        while let cur = p {
+            let i = cur.pointee
+            if let sa = i.ifa_addr, sa.pointee.sa_family == UInt8(AF_INET) {
+                let name = String(cString: i.ifa_name)
+                if name.hasPrefix("en") {
+                    var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                    if getnameinfo(sa, socklen_t(sa.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 {
+                        let ip = String(cString: host)
+                        if isPrivate(ip) { out.append(ip) }
+                    }
+                }
+            }
+            p = i.ifa_next
+        }
+        return out
+    }
+
+    // Looks on the shop network (the same network the tablet is on) for machines that answer on the printer port.
+    @objc func scan(_ call: CAPPluginCall) {
+        let port = call.getInt("port") ?? 9100
+        let timeout = Double(max(200, min(2000, call.getInt("timeout") ?? 700))) / 1000.0
+        guard port >= 1, port <= 65535, let nwPort = NWEndpoint.Port(rawValue: UInt16(port)) else {
+            call.reject("bad_printer")
+            return
+        }
+        queue.async {
+            let mine = self.localIPv4()
+            var bases: [String] = []
+            for ip in mine {
+                let parts = ip.split(separator: ".")
+                let base = parts[0] + "." + parts[1] + "." + parts[2] + "."
+                if !bases.contains(String(base)) { bases.append(String(base)) }
+            }
+            var found: [String] = []
+            var conns: [NWConnection] = []
+            for base in bases {
+                for n in 1...254 {
+                    let host = base + String(n)
+                    if mine.contains(host) { continue }
+                    let conn = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: .tcp)
+                    conn.stateUpdateHandler = { state in
+                        if case .ready = state {
+                            if !found.contains(host) { found.append(host) }
+                            conn.cancel()
+                        }
+                    }
+                    conns.append(conn)
+                    conn.start(queue: self.queue)
+                }
+            }
+            self.queue.asyncAfter(deadline: .now() + timeout + 0.4) {
+                for c in conns { c.cancel() }
+                call.resolve(["hosts": found.sorted(), "self": mine.first ?? ""])
+            }
+        }
     }
 }
