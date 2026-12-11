@@ -1,0 +1,100 @@
+name: Android APK (signed, published as a download)
+
+# Run by hand from the Actions tab. Builds the Cashier app for Android tablets and publishes Cashier.apk
+# on the repository's "android" release, so a tablet installs it from one fixed link.
+# Every build is signed with the same key, so a new APK installs over the old one and keeps the device paired.
+# The key is made once by this workflow and kept in the repository encrypted (android-signing/keystore.enc);
+# it opens only with the repository secret ASC_KEY_P8. No one has to create or store a key by hand.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Packages
+        run: npm install
+      - name: Web files
+        run: |
+          rm -rf www && mkdir www && unzip -o -q www.zip -d www
+          ls www
+      - name: Android project
+        run: |
+          npx cap add android
+          npx cap sync android
+          cat android/app/src/main/assets/capacitor.plugins.json
+      - name: Icon, version
+        run: |
+          N=$((1000 + ${{ github.run_number }}))
+          V=$(node -p "require('./package.json').version")
+          command -v convert >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick; }
+          RES=android/app/src/main/res
+          rm -rf $RES/mipmap-anydpi-v26
+          for d in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
+            dir=$RES/mipmap-${d%%:*}; s=${d##*:}
+            rm -f $dir/ic_launcher*.png $dir/ic_launcher*.webp
+            convert icon-1024.png -resize ${s}x${s} $dir/ic_launcher.png
+            cp $dir/ic_launcher.png $dir/ic_launcher_round.png
+          done
+          sed -i "s/versionCode [0-9]*/versionCode $N/; s/versionName \"[^\"]*\"/versionName \"$V\"/" android/app/build.gradle
+          grep -n "versionCode\|versionName" android/app/build.gradle
+          echo "BUILD_NUMBER=$N" >> "$GITHUB_ENV"
+          echo "APP_VERSION=$V" >> "$GITHUB_ENV"
+      - name: Signing key
+        env:
+          SEED: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          test -n "$SEED" || { echo "Missing secret ASC_KEY_P8"; exit 1; }
+          export KS_WRAP=$(printf '%s' "ordercore-android-wrap:$SEED" | sha256sum | cut -c1-48)
+          KS_PASS=$(printf '%s' "ordercore-android-store:$SEED" | sha256sum | cut -c1-32)
+          KS="$RUNNER_TEMP/cashier.keystore"
+          if [ -f android-signing/keystore.enc ]; then
+            openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:KS_WRAP -in android-signing/keystore.enc -out "$KS"
+          else
+            keytool -genkeypair -keystore "$KS" -storetype PKCS12 -storepass "$KS_PASS" -keypass "$KS_PASS" -alias cashier \
+              -keyalg RSA -keysize 2048 -validity 12000 -dname "CN=OrderCore Cashier, O=RFY Concepts, C=EG"
+            mkdir -p android-signing
+            openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass env:KS_WRAP -in "$KS" -out android-signing/keystore.enc
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add android-signing/keystore.enc
+            git commit -m "Android signing key (encrypted), made once by the build"
+            git push
+          fi
+          keytool -list -keystore "$KS" -storepass "$KS_PASS" | grep -i "fingerprint" || true
+          echo "::add-mask::$KS_PASS"
+          echo "KS=$KS" >> "$GITHUB_ENV"
+          echo "KS_PASS=$KS_PASS" >> "$GITHUB_ENV"
+      - name: Build
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleRelease \
+            -Pandroid.injected.signing.store.file="$KS" -Pandroid.injected.signing.store.password="$KS_PASS" \
+            -Pandroid.injected.signing.key.alias=cashier -Pandroid.injected.signing.key.password="$KS_PASS" | tail -n 60
+          ls -la app/build/outputs/apk/release/
+          cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/Cashier.apk"
+          "$ANDROID_HOME"/build-tools/$(ls "$ANDROID_HOME"/build-tools | sort -V | tail -1)/apksigner verify --print-certs "$RUNNER_TEMP/Cashier.apk" | head -3
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view android >/dev/null 2>&1 || gh release create android --title "Cashier for Android" --notes "Install Cashier.apk on the tablet." --latest=false
+          gh release upload android "$RUNNER_TEMP/Cashier.apk" --clobber
+          gh release edit android --notes "Cashier $APP_VERSION ($BUILD_NUMBER) for Android tablets."
+          echo "Published Cashier.apk $APP_VERSION ($BUILD_NUMBER)"
+      - name: Remove key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/cashier.keystore"
