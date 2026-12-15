@@ -48,6 +48,9 @@ jobs:
             convert icon-1024.png -resize ${s}x${s} $dir/ic_launcher.png
             cp $dir/ic_launcher.png $dir/ic_launcher_round.png
           done
+          # a till is used sideways: the app stays in landscape so no screen is ever squeezed into a tall narrow shape
+          sed -i 's/android:name=".MainActivity"/android:name=".MainActivity" android:screenOrientation="sensorLandscape"/' android/app/src/main/AndroidManifest.xml
+          grep -c sensorLandscape android/app/src/main/AndroidManifest.xml
           sed -i "s/versionCode [0-9]*/versionCode $N/; s/versionName \"[^\"]*\"/versionName \"$V\"/" android/app/build.gradle
           grep -n "versionCode\|versionName" android/app/build.gradle
           echo "BUILD_NUMBER=$N" >> "$GITHUB_ENV"
