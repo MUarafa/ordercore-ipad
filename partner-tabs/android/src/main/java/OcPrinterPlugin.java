@@ -9,6 +9,7 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.Inet4Address;
 import java.net.InetAddress;
@@ -42,12 +43,15 @@ public class OcPrinterPlugin extends Plugin {
             call.reject("bad_printer");
             return;
         }
+        final boolean wantStatus = Boolean.TRUE.equals(call.getBoolean("status", false));
         queue.execute(() -> {
+            boolean written = false;
             try (Socket socket = new Socket()) {
                 byte[] bytes = Base64.decode(data, Base64.DEFAULT);
-                socket.connect(new InetSocketAddress(host, port), 4000);
-                socket.setSoTimeout(8000);
+                socket.connect(new InetSocketAddress(host, port), 2000);
+                socket.setSoTimeout(5000);
                 OutputStream out = socket.getOutputStream();
+                written = true;
                 int at = 0;
                 while (at < bytes.length) {
                     int n = Math.min(4096, bytes.length - at);
@@ -55,10 +59,27 @@ public class OcPrinterPlugin extends Plugin {
                     at += n;
                 }
                 out.flush();
+                JSObject r = new JSObject();
+                JSArray status = new JSArray();
+                if (wantStatus) {
+                    // ask the printer how it is (online, cover, paper): a page that left the tablet is not yet a page on paper
+                    try {
+                        socket.setSoTimeout(500);
+                        InputStream in = socket.getInputStream();
+                        for (int q : new int[] { 1, 2, 4 }) {
+                            out.write(new byte[] { 0x10, 0x04, (byte) q });
+                            out.flush();
+                            int b = in.read();
+                            if (b < 0) break;
+                            status.put(b);
+                        }
+                    } catch (Exception ignored) { }
+                }
                 try { Thread.sleep(300); } catch (InterruptedException ignored) { }
-                call.resolve();
+                r.put("status", status);
+                call.resolve(r);
             } catch (Exception e) {
-                call.reject("unreachable");
+                call.reject(written ? "partial" : "unreachable");
             }
         });
     }
