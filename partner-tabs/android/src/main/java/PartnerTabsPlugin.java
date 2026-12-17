@@ -39,14 +39,50 @@ import java.util.Map;
 @CapacitorPlugin(name = "PartnerTabs")
 public class PartnerTabsPlugin extends Plugin {
 
-    private static final String SHIM =
-        "(function(){if(window.__ocShim)return;window.__ocShim=1;window.webkit=window.webkit||{};" +
-        "window.webkit.messageHandlers=window.webkit.messageHandlers||{};" +
-        "window.webkit.messageHandlers.oc={postMessage:function(s){try{__ocNative.post(String(s))}catch(e){}}};})();\n";
+    // The page talks to the app through one function. It carries a key that only the script the app itself
+    // put into the partner's own pages knows, so an advert frame or another site opened in the tab cannot send orders.
+    private static String shim(String token) {
+        return "(function(){if(window.__ocShim)return;window.__ocShim=1;var N=window.__ocNative,T='" + token + "';window.webkit=window.webkit||{};" +
+            "window.webkit.messageHandlers=window.webkit.messageHandlers||{};" +
+            "window.webkit.messageHandlers.oc={postMessage:function(s){try{N.post(T,String(s))}catch(e){}}};})();\n";
+    }
+
+    // the partner's own site: its address without the sub-domain (partner.example.com and example.com are one site)
+    static String siteOf(String url) {
+        try {
+            String h = Uri.parse(url).getHost();
+            if (h == null) return "";
+            h = h.toLowerCase(java.util.Locale.ROOT);
+            String[] p = h.split("\\.");
+            if (p.length <= 2) return h;
+            int keep = (p[p.length - 1].length() == 2 && p[p.length - 2].length() <= 3) ? 3 : 2;
+            StringBuilder b = new StringBuilder();
+            for (int i = Math.max(0, p.length - keep); i < p.length; i++) { if (b.length() > 0) b.append('.'); b.append(p[i]); }
+            return b.toString();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private boolean onSite(String id, String url) {
+        try {
+            Uri u = Uri.parse(url);
+            String site = sites.get(id);
+            String h = u.getHost();
+            if (site == null || site.isEmpty() || h == null || !"https".equals(u.getScheme())) return false;
+            h = h.toLowerCase(java.util.Locale.ROOT);
+            return h.equals(site) || h.endsWith("." + site);
+        } catch (Exception e) {
+            return false;
+        }
+    }
 
     private final Map<String, WebView> tabs = new HashMap<>();
     private final Map<String, String> homes = new HashMap<>();
     private final Map<String, String> scripts = new HashMap<>();
+    private final Map<String, String> raws = new HashMap<>();
+    private final Map<String, String> tokens = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, String> sites = new HashMap<>();
     private final Map<String, ScriptHandler> handlers = new HashMap<>();
     private int lastW = 1000;
     private int lastH = 700;
@@ -59,7 +95,9 @@ public class PartnerTabsPlugin extends Plugin {
         }
 
         @JavascriptInterface
-        public void post(String body) {
+        public void post(String token, String body) {
+            String mine = tokens.get(id);
+            if (mine == null || token == null || !mine.equals(token)) return;
             if (body == null || body.length() > 600000) return;
             deliver(id, body);
         }
@@ -80,14 +118,21 @@ public class PartnerTabsPlugin extends Plugin {
     }
 
     private void setScript(String id, WebView wv, String script) {
-        scripts.put(id, SHIM + (script == null ? "" : script));
+        String tk = tokens.get(id);
+        if (tk == null) { byte[] rb = new byte[24]; new java.security.SecureRandom().nextBytes(rb); tk = android.util.Base64.encodeToString(rb, android.util.Base64.URL_SAFE | android.util.Base64.NO_WRAP | android.util.Base64.NO_PADDING); tokens.put(id, tk); }
+        raws.put(id, script == null ? "" : script);
+        scripts.put(id, shim(tk) + (script == null ? "" : script));
         ScriptHandler old = handlers.remove(id);
         if (old != null) {
             try { old.remove(); } catch (Exception ignored) { }
         }
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             try {
-                handlers.put(id, WebViewCompat.addDocumentStartJavaScript(wv, scripts.get(id), Collections.singleton("*")));
+                // only the partner's own site gets the script (and with it the key), never another site or its frames
+                String site = sites.get(id);
+                java.util.Set<String> rules = new java.util.HashSet<>();
+                if (site != null && !site.isEmpty()) { rules.add("https://" + site); rules.add("https://*." + site); }
+                if (!rules.isEmpty()) handlers.put(id, WebViewCompat.addDocumentStartJavaScript(wv, scripts.get(id), rules));
             } catch (Exception ignored) { }
         }
     }
@@ -117,13 +162,15 @@ public class PartnerTabsPlugin extends Plugin {
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri u = request.getUrl();
                 String scheme = u == null ? "" : String.valueOf(u.getScheme());
+                // the tab itself only ever opens secure pages
+                if (android.os.Build.VERSION.SDK_INT >= 24 && request.isForMainFrame()) return !"https".equals(scheme);
                 return !("https".equals(scheme) || "http".equals(scheme));
             }
 
             @Override
             public void onPageStarted(WebView view, String u, android.graphics.Bitmap favicon) {
                 // older system web views have no start-of-page scripts: run it here instead
-                if (!handlers.containsKey(id)) {
+                if (!handlers.containsKey(id) && onSite(id, u)) {
                     String sc = scripts.get(id);
                     if (sc != null) view.evaluateJavascript(sc, null);
                 }
@@ -132,7 +179,7 @@ public class PartnerTabsPlugin extends Plugin {
             @Override
             public void onPageFinished(WebView view, String u) {
                 CookieManager.getInstance().flush();
-                if (!handlers.containsKey(id)) {
+                if (!handlers.containsKey(id) && onSite(id, u)) {
                     String sc = scripts.get(id);
                     if (sc != null) view.evaluateJavascript(sc, null);
                 }
@@ -152,7 +199,7 @@ public class PartnerTabsPlugin extends Plugin {
                 tabs.remove(id);
                 view.destroy();
                 if (home != null) {
-                    WebView again = create(id, home, sc == null ? "" : sc.substring(Math.min(sc.length(), SHIM.length())));
+                    WebView again = create(id, home, raws.get(id) == null ? "" : raws.get(id));
                     if (lp != null) again.setLayoutParams(lp);
                     again.setX(x);
                     again.setY(y);
@@ -183,6 +230,7 @@ public class PartnerTabsPlugin extends Plugin {
         park(wv);
         tabs.put(id, wv);
         homes.put(id, url);
+        sites.put(id, siteOf(url));
         setScript(id, wv, script);
         wv.loadUrl(url);
         return wv;
@@ -202,6 +250,7 @@ public class PartnerTabsPlugin extends Plugin {
                 WebView old = tabs.get(id);
                 JSObject r = new JSObject();
                 if (old != null) {
+                    if (!url.equals(homes.get(id))) sites.put(id, siteOf(url));
                     setScript(id, old, script);
                     if (!url.equals(homes.get(id))) {
                         homes.put(id, url);
