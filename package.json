@@ -1,6 +1,6 @@
 {
   "name": "ordercore-cashier-ipad",
-  "version": "0.3.11",
+  "version": "0.3.12",
   "private": true,
   "dependencies": {
     "@capacitor/cli": "^7.0.0",
