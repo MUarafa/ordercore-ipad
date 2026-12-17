@@ -181,6 +181,21 @@ public class PartnerTabsPlugin: CAPPlugin, CAPBridgedPlugin {
     func received(id: String, body: String) {
         deliver(["id": id, "body": body])
     }
+
+    // the partner's own site: its address without the sub-domain
+    static func site(_ host: String) -> String {
+        let p = host.lowercased().split(separator: ".").map { String($0) }
+        if p.count <= 2 { return host.lowercased() }
+        let keep = (p[p.count - 1].count == 2 && p[p.count - 2].count <= 3) ? 3 : 2
+        return p.suffix(keep).joined(separator: ".")
+    }
+
+    // a message counts only when it comes from a secure page of the partner's own site
+    func allowed(id: String, from url: URL?) -> Bool {
+        guard let home = homes[id], let homeHost = home.host, let u = url, u.scheme == "https", let h = u.host?.lowercased() else { return false }
+        let s = PartnerTabsPlugin.site(homeHost)
+        return h == s || h.hasSuffix("." + s)
+    }
 }
 
 class PartnerMessageProxy: NSObject, WKScriptMessageHandler {
@@ -194,6 +209,8 @@ class PartnerMessageProxy: NSObject, WKScriptMessageHandler {
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let text = message.body as? String, text.count < 600000 else { return }
+        // never an advert frame, never another site opened inside the tab
+        guard message.frameInfo.isMainFrame, plugin?.allowed(id: id, from: message.frameInfo.request.url) == true else { return }
         plugin?.received(id: id, body: text)
     }
 }
